@@ -8,7 +8,10 @@ Replaces four near-identical copies that all shared the same weaknesses:
 SQL errors are deterministic and are never retried; network errors and HTTP 429/5xx
 are retried with exponential backoff, honouring Retry-After up to a cap.
 """
+import datetime
+from email.utils import parsedate_to_datetime
 import math
+import numbers
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -48,14 +51,17 @@ def to_arg(val) -> Dict[str, Any]:
     """Encode a Python value as a Turso argument object (NaN/inf become NULL)."""
     if val is None:
         return {"type": "null"}
+    if hasattr(val, "item") and getattr(type(val), "__module__", "").startswith("numpy"):
+        val = val.item()
     if isinstance(val, bool):
         return {"type": "integer", "value": str(int(val))}
-    if isinstance(val, int):
-        return {"type": "integer", "value": str(val)}
-    if isinstance(val, float):
-        if math.isnan(val) or math.isinf(val):
+    if isinstance(val, numbers.Integral):
+        return {"type": "integer", "value": str(int(val))}
+    if isinstance(val, numbers.Real):
+        fval = float(val)
+        if not math.isfinite(fval):
             return {"type": "null"}
-        return {"type": "float", "value": val}
+        return {"type": "float", "value": fval}
     return {"type": "text", "value": str(val)}
 
 
@@ -86,6 +92,15 @@ def _retry_delay(attempt: int, retry_after: Optional[str]) -> float:
         cleaned = str(retry_after).strip()
         if cleaned.replace(".", "", 1).isdigit():
             return min(float(cleaned), RETRY_AFTER_CAP)
+        try:
+            dt = parsedate_to_datetime(cleaned)
+        except (TypeError, ValueError, OverflowError):
+            dt = None
+        if dt is not None:
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=datetime.timezone.utc)
+            delta = (dt - datetime.datetime.now(datetime.timezone.utc)).total_seconds()
+            return max(0.0, min(delta, RETRY_AFTER_CAP))
     return min(2.0 ** (attempt - 1), 8.0)
 
 
@@ -98,6 +113,8 @@ def execute_sql(pipeline_url: str, auth_token: str, sql: str, args: Optional[Lis
     Returns (columns, rows). Raises RuntimeError for SQL errors and unexpected
     envelopes, and re-raises the last transport error when every attempt fails.
     """
+    if max_attempts <= 0:
+        raise ValueError(f"max_attempts must be positive, got {max_attempts}")
     if not pipeline_url:
         raise ValueError("Turso pipeline_url is required")
     if not sql or not str(sql).strip():
@@ -125,27 +142,40 @@ def execute_sql(pipeline_url: str, auth_token: str, sql: str, args: Optional[Lis
         else:
             if resp.status_code == 429 or resp.status_code >= 500:
                 last_exc = RuntimeError(
-                    f"Turso query failed (HTTP {resp.status_code}): {resp.text[:200]}")
+                    f"Turso query failed (HTTP {resp.status_code}): "
+                    f"{redact(resp.text, auth_token)[:200]}")
                 delay = _retry_delay(attempt, resp.headers.get("Retry-After"))
             elif resp.status_code != 200:
                 raise RuntimeError(
-                    f"Turso query failed (HTTP {resp.status_code}): {resp.text[:200]}")
+                    f"Turso query failed (HTTP {resp.status_code}): "
+                    f"{redact(resp.text, auth_token)[:200]}")
             else:
-                data = resp.json()
-                results = data.get("results") or []
-                if not results:
-                    raise RuntimeError(
-                        "Turso returned no results envelope "
-                        f"(payload keys: {sorted(data.keys())})")
-                item = results[0]
-                if item.get("type") == "error":
-                    raise RuntimeError(f"Turso SQL execution error: {item.get('error')}")
-                return parse_result(item)
+                try:
+                    data = resp.json()
+                except ValueError:
+                    last_exc = RuntimeError(
+                        f"Turso returned invalid JSON (HTTP {resp.status_code}): "
+                        f"{redact(resp.text, auth_token)[:200]}")
+                else:
+                    if not isinstance(data, dict):
+                        raise RuntimeError(
+                            f"Turso returned unexpected JSON payload type {type(data).__name__}: "
+                            f"{redact(str(data), auth_token)[:200]}")
+                    results = data.get("results") or []
+                    if not results:
+                        raise RuntimeError(
+                            "Turso returned no results envelope "
+                            f"(payload keys: {sorted(data.keys())})")
+                    item = results[0]
+                    if item.get("type") == "error":
+                        raise RuntimeError(
+                            f"Turso SQL execution error: {redact(item.get('error'), auth_token)}")
+                    return parse_result(item)
 
         if attempt >= max_attempts:
             break
         print(f"[TURSO] {type(last_exc).__name__} on attempt {attempt}/{max_attempts}: "
-              f"{str(last_exc)[:120]} — retry in {delay:.0f}s")
+              f"{redact(str(last_exc), auth_token)[:120]} — retry in {delay:.0f}s")
         time.sleep(delay)
 
     if last_exc is not None:
@@ -170,6 +200,8 @@ def execute_pipeline(pipeline_url: str, auth_token: str,
         (deterministic, never retried);
       * the bearer token is redacted from response text that ends up in an exception.
     """
+    if max_attempts <= 0:
+        raise ValueError(f"max_attempts must be positive, got {max_attempts}")
     if payload is not None:
         body = dict(payload)
     elif requests_list is not None:
@@ -206,22 +238,32 @@ def execute_pipeline(pipeline_url: str, auth_token: str,
                     f"Turso pipeline failed (HTTP {resp.status_code}): "
                     f"{redact(resp.text, auth_token)[:200]}")
             else:
-                data = resp.json()
-                results = data.get("results") or []
-                if not results:
-                    raise RuntimeError(
-                        "Turso pipeline returned no results "
-                        f"(payload keys: {sorted(data.keys())})")
-                errors = [
-                    (item.get("error") or {}).get("message", "Unknown statement error")
-                    for item in results
-                    if item.get("type") == "error"
-                ]
-                if errors:
-                    raise RuntimeError(
-                        f"Turso SQL execution error ({len(errors)} statement(s)): "
-                        f"{redact(errors[0], auth_token)}")
-                return results
+                try:
+                    data = resp.json()
+                except ValueError:
+                    last_exc = RuntimeError(
+                        f"Turso pipeline returned invalid JSON (HTTP {resp.status_code}): "
+                        f"{redact(resp.text, auth_token)[:200]}")
+                else:
+                    if not isinstance(data, dict):
+                        raise RuntimeError(
+                            f"Turso pipeline returned unexpected JSON payload type "
+                            f"{type(data).__name__}: {redact(str(data), auth_token)[:200]}")
+                    results = data.get("results") or []
+                    if not results:
+                        raise RuntimeError(
+                            "Turso pipeline returned no results "
+                            f"(payload keys: {sorted(data.keys())})")
+                    errors = [
+                        (item.get("error") or {}).get("message", "Unknown statement error")
+                        for item in results
+                        if item.get("type") == "error"
+                    ]
+                    if errors:
+                        raise RuntimeError(
+                            f"Turso SQL execution error ({len(errors)} statement(s)): "
+                            f"{redact(errors[0], auth_token)}")
+                    return results
 
         if attempt >= max_attempts:
             break

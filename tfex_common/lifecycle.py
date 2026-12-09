@@ -22,11 +22,14 @@ Rules:
     run in public repositories;
   * nothing is sent when TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID are unset.
 """
+import datetime
+import html
 import os
 import re
 import time
 from typing import Dict, Optional
 
+from .constants import BKK_TZ
 from .report import Report, bullet
 from .telegram import send_alert
 
@@ -50,7 +53,8 @@ def _dispatch(text: str, bot_token: Optional[str], chat_id: Optional[str]) -> bo
         return False
     try:
         return bool(_send(token, chat, text))
-    except Exception:  # noqa: BLE001 - telemetry must never break the job
+    except Exception as exc:  # noqa: BLE001 - telemetry must never break the job
+        print(f"[LIFECYCLE] Telegram dispatch raised {type(exc).__name__}")
         return False
 
 
@@ -73,7 +77,9 @@ def _detail_lines(detail: Optional[Dict[str, object]]):
     for key, value in (detail or {}).items():
         if value is None or value == "":
             continue
-        lines.append(bullet(f"<b>{key}</b>: <code>{value}</code>"))
+        safe_key = html.escape(str(key), quote=False)
+        safe_val = html.escape(str(value), quote=False)
+        lines.append(bullet(f"<b>{safe_key}</b>: <code>{safe_val}</code>"))
     return lines
 
 
@@ -87,9 +93,11 @@ def run_started(
     started_at: Optional[float] = None,
 ) -> bool:
     """`▶️ job · เริ่มทำงาน`"""
+    safe_job = html.escape(str(job), quote=False)
+    safe_mode = html.escape(str(mode), quote=False) if mode else "run"
     rep = Report(
-        title=f"▶️ {job} · เริ่มทำงาน",
-        subtitle=mode or "run",
+        title=f"▶️ {safe_job} · เริ่มทำงาน",
+        subtitle=safe_mode,
         plan_heading=None,
         measured_heading="📋 <b>สิ่งที่สั่งรัน</b>",
         icon="",
@@ -97,7 +105,8 @@ def run_started(
     for line in _detail_lines(detail):
         rep.add_measured(line)
     if started_at:
-        rep.add_measured(bullet(f"<b>เริ่มเมื่อ</b>: <code>{time.strftime('%Y-%m-%d %H:%M:%S')}</code>"))
+        started_str = datetime.datetime.fromtimestamp(started_at, tz=BKK_TZ).strftime("%Y-%m-%d %H:%M:%S ICT")
+        rep.add_measured(bullet(f"<b>เริ่มเมื่อ</b>: <code>{started_str}</code>"))
     return _dispatch(rep.build_telegram(), bot_token, chat_id)
 
 
@@ -112,8 +121,10 @@ def run_finished(
     chat_id: Optional[str] = None,
 ) -> bool:
     """`✅ job · จบงาน` - includes exit code and wall-clock duration."""
-    subtitle = f"{mode + ' · ' if mode else ''}exit {exit_code} · ใช้เวลา {duration_s:.1f} วิ"
-    rep = Report(title=f"✅ {job} · จบงาน", subtitle=subtitle, plan_heading=None,
+    safe_job = html.escape(str(job), quote=False)
+    safe_mode = html.escape(str(mode), quote=False) if mode else ""
+    subtitle = f"{safe_mode + ' · ' if safe_mode else ''}exit {exit_code} · ใช้เวลา {duration_s:.1f} วิ"
+    rep = Report(title=f"✅ {safe_job} · จบงาน", subtitle=subtitle, plan_heading=None,
                  measured_heading="📋 <b>สรุป</b>", icon="")
     for line in _detail_lines(summary):
         rep.add_measured(line)
@@ -134,18 +145,22 @@ def run_failed(
     chat_id: Optional[str] = None,
 ) -> bool:
     """`🚨 job · ล้มเหลว` - sanitised error, stage and what to check next."""
+    safe_job = html.escape(str(job), quote=False)
+    safe_mode = html.escape(str(mode), quote=False) if mode else ""
     bits = []
-    if mode:
-        bits.append(mode)
+    if safe_mode:
+        bits.append(safe_mode)
     if exit_code is not None:
         bits.append(f"exit {exit_code}")
     if duration_s is not None:
         bits.append(f"ผ่านไป {duration_s:.1f} วิ")
-    rep = Report(title=f"🚨 {job} · ล้มเหลว", subtitle=" · ".join(bits), plan_heading=None,
+    rep = Report(title=f"🚨 {safe_job} · ล้มเหลว", subtitle=" · ".join(bits), plan_heading=None,
                  measured_heading="📋 <b>รายละเอียด</b>", icon="")
     if stage:
-        rep.add_measured(bullet(f"<b>จุดที่ล้ม</b>: <code>{stage}</code>"))
-    rep.add_measured(bullet(f"<b>Error</b>: <code>{safe_error_text(error)}</code>"))
+        safe_stage = html.escape(str(stage), quote=False)
+        rep.add_measured(bullet(f"<b>จุดที่ล้ม</b>: <code>{safe_stage}</code>"))
+    safe_err = html.escape(safe_error_text(error), quote=False)
+    rep.add_measured(bullet(f"<b>Error</b>: <code>{safe_err}</code>"))
     rep.add_watch("เปิด GitHub Actions run นี้เพื่อดู stack trace เต็ม · ถ้าเป็น network/session ให้ตรวจ credential ก่อน")
     return _dispatch(rep.build_telegram(), bot_token, chat_id)
 

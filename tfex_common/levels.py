@@ -17,13 +17,22 @@ Rules encoded here:
     legs of the same plan used to be formatted by two different code paths.
 """
 from dataclasses import dataclass
+import math
 from typing import Iterable, List, Optional, Sequence, Tuple, Union
 
 from .report import rr
 
 
-def _price(value: float, digits: int = 0) -> str:
-    return f"<code>{value:.{digits}f}</code>"
+def _price(value: Optional[float], digits: int = 0) -> str:
+    if value is None:
+        return "<code>n/a</code>"
+    try:
+        fval = float(value)
+    except (TypeError, ValueError):
+        return "<code>n/a</code>"
+    if not math.isfinite(fval):
+        return "<code>n/a</code>"
+    return f"<code>{fval:.{digits}f}</code>"
 
 
 @dataclass
@@ -119,12 +128,17 @@ def plan_leg(
     `side` is "long" or "short" and only decides which way the stop is stated; the
     R:R itself is direction-agnostic.
     """
-    is_long = side.lower().startswith("l")
+    if not isinstance(side, str):
+        raise ValueError(f"Invalid side {side!r}: expected 'long' or 'short'")
+    normalized_side = side.strip().lower()
+    if normalized_side not in ("long", "short"):
+        raise ValueError(f"Invalid side {side!r}: expected 'long' or 'short'")
+    is_long = normalized_side == "long"
     stop_op = "&lt;" if is_long else "&gt;"
     entry_lo, entry_hi = min(entry_lo, entry_hi), max(entry_lo, entry_hi)
     entry_ref = entry_hi if is_long else entry_lo
 
-    head = f"{emoji + ' ' if emoji else ''}<b>{side.capitalize()}</b> | {style} " \
+    head = f"{emoji + ' ' if emoji else ''}<b>{normalized_side.capitalize()}</b> | {style} " \
            f"{_price(entry_lo, entry_digits)}–{_price(entry_hi, entry_digits)}"
     stop_part = f"Stop Loss {stop_op}{_price(stop, stop_digits)}"
 

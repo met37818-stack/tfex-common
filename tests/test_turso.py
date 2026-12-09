@@ -47,6 +47,21 @@ class TestUrlAndEncoding(unittest.TestCase):
         self.assertEqual(turso.to_arg(float("nan")), {"type": "null"})
         self.assertEqual(turso.to_arg(float("inf")), {"type": "null"})
 
+    def test_to_arg_numpy_like_and_numbers_scalars(self):
+        class _FakeNumpyScalar:
+            __module__ = "numpy"
+
+            def __init__(self, v):
+                self._v = v
+
+            def item(self):
+                return self._v
+
+        self.assertEqual(turso.to_arg(_FakeNumpyScalar(True)), {"type": "integer", "value": "1"})
+        self.assertEqual(turso.to_arg(_FakeNumpyScalar(42)), {"type": "integer", "value": "42"})
+        self.assertEqual(turso.to_arg(_FakeNumpyScalar(3.25)), {"type": "float", "value": 3.25})
+        self.assertEqual(turso.to_arg(_FakeNumpyScalar(float("nan"))), {"type": "null"})
+
 
 class TestExecute(unittest.TestCase):
 
@@ -115,6 +130,56 @@ class TestExecute(unittest.TestCase):
              patch.object(turso.time, "sleep", lambda *_: None):
             cols, rows = turso.execute_sql("http://x", "t", "SELECT 1")
         self.assertEqual(cols, ["x", "y"])
+
+    def test_token_is_redacted_in_execute_sql(self):
+        import contextlib
+        import io
+
+        secret = "SECRET_TURSO_TOKEN_XYZ"
+        # 5xx retry log + final exception
+        seq = [_Resp(500, text=f"bad {secret}"), _Resp(400, text=f"reject {secret}")]
+        buf = io.StringIO()
+        with patch.object(turso.requests, "post", side_effect=seq), \
+             patch.object(turso.time, "sleep", lambda *_: None), \
+             contextlib.redirect_stdout(buf):
+            with self.assertRaises(RuntimeError) as ctx:
+                turso.execute_sql("http://x", secret, "SELECT 1", max_attempts=2)
+        self.assertNotIn(secret, str(ctx.exception))
+        self.assertNotIn(secret, buf.getvalue())
+        self.assertIn("***", str(ctx.exception))
+
+        # SQL error
+        err = _Resp(body={"results": [{"type": "error", "error": f"err {secret}"}]})
+        with patch.object(turso.requests, "post", return_value=err):
+            with self.assertRaises(RuntimeError) as ctx2:
+                turso.execute_sql("http://x", secret, "SELECT 1")
+        self.assertNotIn(secret, str(ctx2.exception))
+        self.assertIn("***", str(ctx2.exception))
+
+    def test_invalid_json_200_and_non_dict_payload(self):
+        class _BadJsonResp(_Resp):
+            def json(self):
+                raise ValueError("Expecting value")
+
+        secret = "SECRET_JSON_TOKEN"
+        with patch.object(turso.requests, "post", return_value=_BadJsonResp(200, text=f"<html>{secret}</html>")), \
+             patch.object(turso.time, "sleep", lambda *_: None):
+            with self.assertRaises(RuntimeError) as ctx:
+                turso.execute_sql("http://x", secret, "SELECT 1", max_attempts=2)
+        self.assertNotIn(secret, str(ctx.exception))
+        self.assertIn("invalid JSON", str(ctx.exception))
+
+        with patch.object(turso.requests, "post", return_value=_Resp(200, body=["not", "a", "dict"])):
+            with self.assertRaises(RuntimeError) as ctx2:
+                turso.execute_sql("http://x", secret, "SELECT 1")
+        self.assertIn("unexpected JSON payload type", str(ctx2.exception))
+
+        with patch.object(turso.requests, "post", return_value=_BadJsonResp(200, text=f"<html>{secret}</html>")), \
+             patch.object(turso.time, "sleep", lambda *_: None):
+            with self.assertRaises(RuntimeError) as ctx3:
+                turso.execute_pipeline("http://x", secret, requests_list=[{"type": "close"}], max_attempts=2)
+        self.assertNotIn(secret, str(ctx3.exception))
+        self.assertIn("invalid JSON", str(ctx3.exception))
 
     def test_empty_sql_rejected(self):
         with self.assertRaises(ValueError):
@@ -200,6 +265,28 @@ class TestExecutePipeline(unittest.TestCase):
         self.assertEqual(turso.redact("Bearer abc", "abc"), "Bearer ***")
         self.assertEqual(turso.redact("", "abc"), "")
         self.assertEqual(turso.redact("plain", None), "plain")
+
+    def test_http_date_retry_after_and_invalid_max_attempts(self):
+        import datetime
+        from email.utils import format_datetime
+
+        future = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=12)
+        delay = turso._retry_delay(1, format_datetime(future, usegmt=True))
+        self.assertGreater(delay, 9.0)
+        self.assertLessEqual(delay, 12.5)
+
+        past = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=10)
+        self.assertEqual(turso._retry_delay(1, format_datetime(past, usegmt=True)), 0.0)
+
+        # Invalid Retry-After falls back to exponential backoff
+        self.assertEqual(turso._retry_delay(2, "not-a-date"), 2.0)
+
+        for bad_attempts in (0, -1):
+            with self.assertRaises(ValueError):
+                turso.execute_sql("http://x", "t", "SELECT 1", max_attempts=bad_attempts)
+            with self.assertRaises(ValueError):
+                turso.execute_pipeline("http://x", "t", requests_list=self.REQS,
+                                       max_attempts=bad_attempts)
 
 
 if __name__ == "__main__":

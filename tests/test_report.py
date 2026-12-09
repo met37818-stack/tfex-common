@@ -105,6 +105,12 @@ class TestTelegramLimit(unittest.TestCase):
         self.assertIn("เกินขีดจำกัด Telegram", TRUNCATION_NOTICE)
         self.assertIn(TRUNCATION_NOTICE, msg)
 
+    def test_unsplittable_html_closes_open_tags(self):
+        r = Report(title="x", measured=[bullet("<code>" + "y" * 5000 + "</code>")])
+        msg = r.build_telegram()
+        self.assertLessEqual(len(msg), TELEGRAM_LIMIT)
+        self.assertEqual(msg.count("<code>"), msg.count("</code>"))
+
 
 class TestRiskReward(unittest.TestCase):
     def test_long(self):
@@ -122,6 +128,12 @@ class TestRiskReward(unittest.TestCase):
 
     def test_bad_input_is_na_not_a_crash(self):
         self.assertEqual(rr(target=None, entry=1, stop=2), "n/a")
+
+    def test_rr_rejects_nan_inf_and_wrong_direction(self):
+        self.assertEqual(rr(target=960, entry=980, stop=970), "n/a")
+        self.assertEqual(rr(target=1020, entry=1000, stop=1010), "n/a")
+        self.assertEqual(rr(target=float("nan"), entry=100, stop=90), "n/a")
+        self.assertEqual(rr(target=float("inf"), entry=100, stop=90), "n/a")
 
 
 class TestFluentHelpers(unittest.TestCase):

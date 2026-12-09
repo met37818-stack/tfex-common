@@ -40,6 +40,29 @@ class TestTimeAndCommission(unittest.TestCase):
     def test_contract_multiplier_is_200_thb_per_point(self):
         self.assertEqual(C.CONTRACT_MULTIPLIER, 200.0)
 
+    def test_empty_fee_per_side_env_uses_default(self):
+        import importlib
+        import os
+        from unittest.mock import patch
+
+        with patch.dict(os.environ, {"FEE_PER_SIDE_THB": ""}):
+            reloaded = importlib.reload(C)
+            self.assertEqual(reloaded.FEE_PER_SIDE_THB, 20.0)
+        importlib.reload(C)
+
+    def test_package_imports_without_requests(self):
+        import subprocess
+        import sys
+
+        code = (
+            "import sys; sys.modules['requests'] = None; "
+            "import tfex_common; "
+            "from tfex_common import calendar, constants, thor, report, levels; "
+            "assert constants.CONTRACT_MULTIPLIER == 200.0"
+        )
+        proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

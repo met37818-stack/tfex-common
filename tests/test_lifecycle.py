@@ -48,10 +48,21 @@ class TestStarted(unittest.TestCase):
         self.assertEqual(self.cap.calls, [])
 
     def test_sender_exception_is_swallowed(self):
+        import contextlib
+        import io
+
         def boom(*a, **k):
             raise RuntimeError("network down")
         lifecycle._send = boom
-        self.assertFalse(run_started("job", bot_token="t", chat_id="c"))
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertFalse(run_started("job", bot_token="t", chat_id="c"))
+        self.assertIn("RuntimeError", buf.getvalue())
+
+    def test_started_at_formatted_in_bkk_tz(self):
+        run_started("job", started_at=1700000000.0, bot_token="t", chat_id="c")
+        text = self.cap.calls[0][2]
+        self.assertIn("2023-11-15 05:13:20 ICT", text)
 
     def test_transport_false_is_reported(self):
         lifecycle._send = _Capture(ok=False)
@@ -98,6 +109,50 @@ class TestFailed(unittest.TestCase):
         self.assertIn("Section 4", text)
         self.assertIn("ValueError: boom", text)
         self.assertIn("exit 3", text)
+
+    def test_html_escapes_redacted_placeholders_and_fields(self):
+        err = RuntimeError(
+            "HTTPSConnectionPool: url=https://api.telegram.org/bot123456:AAHsecret/sendMessage <500 & bad>"
+        )
+        run_failed(
+            "job<1>",
+            err,
+            stage="fetch<data>&parse",
+            mode="prod<live>",
+            bot_token="t",
+            chat_id="c",
+        )
+        text = self.cap.calls[0][2]
+        self.assertNotIn("AAHsecret", text)
+        self.assertNotIn("<url>", text)
+        self.assertNotIn("<redacted>", text)
+        self.assertNotIn("<500", text)
+        self.assertIn("&lt;url&gt;", text)
+        self.assertIn("job&lt;1&gt;", text)
+        self.assertIn("prod&lt;live&gt;", text)
+        self.assertIn("fetch&lt;data&gt;&amp;parse", text)
+
+    def test_html_escapes_bot_redacted_placeholder(self):
+        err = RuntimeError("Failed at /bot123456:AAHsecret/sendMessage")
+        run_failed("job", err, bot_token="t", chat_id="c")
+        text = self.cap.calls[0][2]
+        self.assertNotIn("AAHsecret", text)
+        self.assertNotIn("bot<redacted>", text)
+        self.assertIn("bot&lt;redacted&gt;", text)
+
+    def test_started_and_finished_escape_detail_and_headers(self):
+        run_started("job<a>", mode="m&1", detail={"k<1>": "v>2 & x"}, bot_token="t", chat_id="c")
+        started_text = self.cap.calls[0][2]
+        self.assertIn("job&lt;a&gt;", started_text)
+        self.assertIn("m&amp;1", started_text)
+        self.assertIn("<b>k&lt;1&gt;</b>: <code>v&gt;2 &amp; x</code>", started_text)
+
+        run_finished("job<a>", 1.5, mode="m&1", summary={"rows<ok>": "1<2"}, bot_token="t", chat_id="c")
+        finished_text = self.cap.calls[1][2]
+        self.assertIn("job&lt;a&gt;", finished_text)
+        self.assertIn("m&amp;1", finished_text)
+        self.assertIn("<b>rows&lt;ok&gt;</b>: <code>1&lt;2</code>", finished_text)
+
 
 
 class TestErrorSanitising(unittest.TestCase):

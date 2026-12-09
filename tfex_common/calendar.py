@@ -2,7 +2,7 @@
 import calendar as _calendar
 import datetime
 import warnings
-from typing import List, Tuple
+from typing import AbstractSet, List, Tuple
 
 from .constants import BKK_TZ, SET_HOLIDAYS
 
@@ -10,12 +10,13 @@ MONTH_CODES = {3: "H", 6: "M", 9: "U", 12: "Z"}
 REVERSE_MONTH_CODES = {"H": 3, "M": 6, "U": 9, "Z": 12}
 
 
-def is_trading_day(d: datetime.date, holidays: set = SET_HOLIDAYS) -> bool:
+def is_trading_day(d: datetime.date, holidays: AbstractSet[str] = SET_HOLIDAYS) -> bool:
     """True when the SET is open: a weekday that is not in the holiday table."""
     return d.weekday() < 5 and d.strftime("%Y-%m-%d") not in holidays
 
 
-def get_penultimate_business_day(year: int, month: int, holidays: set = SET_HOLIDAYS) -> datetime.date:
+def get_penultimate_business_day(year: int, month: int,
+                                 holidays: AbstractSet[str] = SET_HOLIDAYS) -> datetime.date:
     """
     Penultimate business day of a month — the TFEX SET50 Futures/Options expiry rule.
 
@@ -44,7 +45,7 @@ def get_penultimate_business_day(year: int, month: int, holidays: set = SET_HOLI
 
 
 def get_contract_last_trading_day(year: int, month: int,
-                                  holidays: set = SET_HOLIDAYS,
+                                  holidays: AbstractSet[str] = SET_HOLIDAYS,
                                   tz: datetime.tzinfo = BKK_TZ) -> datetime.datetime:
     """Expiry timestamp of a quarterly contract: 16:30 ICT on the penultimate business day."""
     ltd = get_penultimate_business_day(year, month, holidays)
@@ -60,6 +61,8 @@ def _split_series_code(series_code: str) -> Tuple[int, int]:
     tfex-quant-analytics used `code_map.get(char, 12)`, so a typo produced a valid
     looking December expiry.
     """
+    if series_code is None:
+        raise ValueError("Empty series code")
     code = str(series_code).upper().strip()
     if not code:
         raise ValueError("Empty series code")
@@ -78,7 +81,7 @@ def _split_series_code(series_code: str) -> Tuple[int, int]:
 
 
 def get_series_expiry_date(series_code: str, ref_date: datetime.date,
-                           holidays: set = SET_HOLIDAYS) -> datetime.date:
+                           holidays: AbstractSet[str] = SET_HOLIDAYS) -> datetime.date:
     """
     Expiry date of a quarterly series (e.g. S50Z26 -> Dec 2026, H27 -> Mar 2027).
 
@@ -91,7 +94,7 @@ def get_series_expiry_date(series_code: str, ref_date: datetime.date,
 
 
 def parse_series_expiry(series_code: str, ref_date: datetime.date,
-                        holidays: set = SET_HOLIDAYS,
+                        holidays: AbstractSet[str] = SET_HOLIDAYS,
                         tz: datetime.tzinfo = BKK_TZ) -> datetime.datetime:
     """Same as get_series_expiry_date() but returns a 16:30 ICT aware datetime."""
     month, year_suffix = _split_series_code(series_code)
@@ -99,15 +102,24 @@ def parse_series_expiry(series_code: str, ref_date: datetime.date,
     return get_contract_last_trading_day(year, month, holidays, tz)
 
 
-def resolve_active_series_candidates(now_bkk: datetime.datetime,
-                                     holidays: set = SET_HOLIDAYS) -> Tuple[List[str], str, str]:
+def _normalize_bkk_datetime(dt: datetime.date) -> datetime.datetime:
+    if isinstance(dt, datetime.datetime):
+        if dt.tzinfo is None or dt.tzinfo.utcoffset(dt) is None:
+            return dt.replace(tzinfo=BKK_TZ)
+        return dt.astimezone(BKK_TZ)
+    if isinstance(dt, datetime.date):
+        return datetime.datetime(dt.year, dt.month, dt.day, tzinfo=BKK_TZ)
+    raise TypeError(f"Expected datetime or date, got {type(dt).__name__}")
+
+
+def resolve_active_series_candidates(now_bkk: datetime.date,
+                                     holidays: AbstractSet[str] = SET_HOLIDAYS) -> Tuple[List[str], str, str]:
     """
     Next four quarterly series codes plus the front and next one.
 
-    Returns (series_list, front_series, next_series). The fallbacks ("Z26"/"H27") are
-    only reachable if the holiday table is empty, and are kept for API compatibility
-    with the older per-repo implementations.
+    Returns (series_list, front_series, next_series).
     """
+    now_bkk = _normalize_bkk_datetime(now_bkk)
     candidates = []
     for year in (now_bkk.year, now_bkk.year + 1):
         for month in (3, 6, 9, 12):
@@ -116,6 +128,4 @@ def resolve_active_series_candidates(now_bkk: datetime.datetime,
                 candidates.append((ltd, f"{MONTH_CODES[month]}{str(year)[-2:]}"))
     candidates.sort(key=lambda item: item[0])
     series_list = [code for _, code in candidates[:4]]
-    front = series_list[0] if series_list else "Z26"
-    nxt = series_list[1] if len(series_list) > 1 else "H27"
-    return series_list, front, nxt
+    return series_list, series_list[0], series_list[1]

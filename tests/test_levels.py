@@ -82,6 +82,19 @@ class TestPlanLeg(unittest.TestCase):
         line = plan_leg("long", 980, 982, 970, [982])
         self.assertIn("R:R n/a", line)
 
+    def test_invalid_side_raises_value_error(self):
+        for bad in ("buy", "", "   ", None):
+            with self.assertRaises(ValueError):
+                plan_leg(bad, 980, 982, 970, [1000])
+
+    def test_price_guards_none_nan_inf(self):
+        from tfex_common.levels import _price
+        self.assertEqual(_price(None), "<code>n/a</code>")
+        self.assertEqual(_price(float("nan")), "<code>n/a</code>")
+        self.assertEqual(_price(float("inf")), "<code>n/a</code>")
+        self.assertEqual(_price(float("-inf")), "<code>n/a</code>")
+        self.assertEqual(_price(1000.5, 1), "<code>1000.5</code>")
+
 
 if __name__ == "__main__":
     unittest.main()

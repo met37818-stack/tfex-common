@@ -5,6 +5,7 @@ from the magnitude, which is the exact bug that had to be fixed in four reposito
 `v / 100 if v > 0.5 else v` reads 0.45% as 45%, collapsing exp(-r*T) from 0.999630 to
 0.963689 at 30 DTE and fabricating arbitrage edges of several index points.
 """
+import math
 from typing import Callable, Dict, Optional, Tuple
 
 from .constants import THOR_MAX_PCT
@@ -16,13 +17,13 @@ def to_decimal_rate(val, label: str = "") -> Optional[float]:
     """
     Convert a BOT THOR reading (percent p.a.) into a decimal annual rate.
 
-    Returns None for missing/non-positive input, raises ValueError when the value is
-    above THOR_MAX_PCT (i.e. the caller fed something that is not a percent rate).
+    Returns None for missing/non-positive/non-finite input, raises ValueError when the
+    value is above THOR_MAX_PCT (i.e. the caller fed something that is not a percent rate).
     """
     if val is None:
         return None
     pct = float(val)
-    if pct <= 0:
+    if not math.isfinite(pct) or pct <= 0:
         return None
     if pct > THOR_MAX_PCT:
         raise ValueError(
@@ -93,6 +94,7 @@ def fetch_thor_rates_record(execute_sql: Callable, pipeline_url: str, auth_token
     _, rows = execute_sql(pipeline_url, auth_token, sql)
     if not rows:
         raise ValueError("No record found in eod_thor_rates table.")
-    if rows[0] and rows[0][0] is None:
-        raise ValueError("No record found in eod_thor_rates table or value is NULL.")
-    return parse_thor_row(rows[0])
+    record = parse_thor_row(rows[0])
+    if all(record[t] is None for t in THOR_TENORS):
+        raise ValueError("No record found in eod_thor_rates table or all tenors are NULL.")
+    return record

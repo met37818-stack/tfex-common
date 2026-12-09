@@ -25,6 +25,8 @@ this module only owns order, framing, the ready/pending counters and the Telegra
 length limit.
 """
 from dataclasses import dataclass, field
+import math
+import re
 from typing import List, Optional
 
 TELEGRAM_LIMIT = 4096
@@ -48,16 +50,21 @@ def rr(target: float, entry: float, stop: float) -> str:
     """
     Structural risk/reward, direction-agnostic.
 
-    Returns "n/a" when the levels do not bracket the entry, because a negative or
-    infinite R:R printed as a number is worse than an explicit n/a.
+    Returns "n/a" when the levels do not bracket the entry (or are non-finite),
+    because a negative or infinite R:R printed as a number is worse than an explicit n/a.
     """
     try:
-        risk = abs(float(entry) - float(stop))
-        reward = abs(float(target) - float(entry))
+        t = float(target)
+        e = float(entry)
+        s = float(stop)
     except (TypeError, ValueError):
         return "n/a"
-    if risk <= 0 or reward <= 0:
+    if not (math.isfinite(t) and math.isfinite(e) and math.isfinite(s)):
         return "n/a"
+    if (t - e) * (e - s) <= 0:
+        return "n/a"
+    risk = abs(e - s)
+    reward = abs(t - e)
     return f"1:{reward / risk:.1f}"
 
 
@@ -199,5 +206,23 @@ class Report:
 
         if len(msg) > limit:
             keep = max(0, limit - len(TRUNCATION_NOTICE) - 1)
-            msg = msg[:keep].rsplit("\n", 1)[0] + "\n" + TRUNCATION_NOTICE
+            cut = msg[:keep].rsplit("\n", 1)[0]
+            cut = _sanitize_truncated_html(cut, keep)
+            msg = cut + "\n" + TRUNCATION_NOTICE
         return msg
+
+
+def _sanitize_truncated_html(text: str, max_len: int) -> str:
+    text = re.sub(r"<[^>]*$", "", text)
+    open_tags: List[str] = []
+    for m in re.finditer(r"<(/?)(b|i|code|pre|a)(?:\s+[^>]*)?>", text, re.IGNORECASE):
+        is_close, tag = m.group(1), m.group(2).lower()
+        if not is_close:
+            open_tags.append(tag)
+        elif open_tags and open_tags[-1] == tag:
+            open_tags.pop()
+    closing = "".join(f"</{t}>" for t in reversed(open_tags))
+    if len(text) + len(closing) <= max_len:
+        return text + closing
+    plain = re.sub(r"<[^>]+>", "", text)
+    return plain[:max_len]

@@ -45,17 +45,20 @@ class TestSendAlert(unittest.TestCase):
         self.assertNotIn(TOKEN, out, "token ต้องไม่หลุดลง log")
         self.assertIn("ConnectionError", out)
 
-    def test_http_error_logs_truncated_body(self):
+    def test_http_error_logs_truncated_and_redacted_body(self):
         buf = io.StringIO()
 
         class R:
             status_code = 400
-            text = "bad" * 500
+            text = f"bad token {TOKEN} " + ("x" * 500)
 
         with patch.object(telegram.requests, "post", return_value=R()), redirect_stdout(buf):
             ok = telegram.send_alert(TOKEN, "1", "x")
+        out = buf.getvalue()
         self.assertFalse(ok)
-        self.assertLess(len(buf.getvalue()), 400)
+        self.assertLess(len(out), 400)
+        self.assertNotIn(TOKEN, out)
+        self.assertIn("***", out)
 
     def test_success(self):
         class R:
@@ -85,6 +88,39 @@ class TestSendAlert(unittest.TestCase):
             telegram.send_alert(TOKEN, "1", "a < b", escape=True)
         self.assertIn("&lt;", captured["text"])
 
+    def test_send_alert_truncates_over_4096_chars(self):
+        captured = {}
+
+        class R:
+            status_code = 200
+            text = ""
+
+        def fake_post(url, json=None, timeout=None):
+            captured.update(json)
+            return R()
+
+        with patch.object(telegram.requests, "post", side_effect=fake_post), redirect_stdout(io.StringIO()):
+            ok = telegram.send_alert(TOKEN, "1", "<b>" + "x" * 5000 + "</b>")
+        self.assertTrue(ok)
+        self.assertLessEqual(len(captured["text"]), 4096)
+        self.assertEqual(captured["text"].count("<b>"), captured["text"].count("</b>"))
+
+    def test_send_alert_retries_429_and_5xx(self):
+        class R:
+            def __init__(self, code, headers=None):
+                self.status_code = code
+                self.text = "err"
+                self.headers = headers or {}
+
+        seq = [R(429, {"Retry-After": "1"}), R(200)]
+        sleeps = []
+        with patch.object(telegram.requests, "post", side_effect=seq), \
+             patch.object(telegram.time, "sleep", lambda d: sleeps.append(d)), \
+             redirect_stdout(io.StringIO()):
+            ok = telegram.send_alert(TOKEN, "1", "hi")
+        self.assertTrue(ok)
+        self.assertEqual(sleeps, [1.0])
+
 
 class TestSendDocument(unittest.TestCase):
 
@@ -97,6 +133,19 @@ class TestSendDocument(unittest.TestCase):
             ok = telegram.send_document(TOKEN, "1", b"x", "f.xlsx")
         self.assertFalse(ok)
         self.assertNotIn(TOKEN, buf.getvalue())
+
+    def test_http_error_logs_redacted_body(self):
+        class R:
+            status_code = 400
+            text = f"rejected {TOKEN}"
+
+        buf = io.StringIO()
+        with patch.object(telegram.requests, "post", return_value=R()), redirect_stdout(buf):
+            ok = telegram.send_document(TOKEN, "1", b"x", "f.xlsx")
+        out = buf.getvalue()
+        self.assertFalse(ok)
+        self.assertNotIn(TOKEN, out)
+        self.assertIn("***", out)
 
 
 if __name__ == "__main__":

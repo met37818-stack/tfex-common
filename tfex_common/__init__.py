@@ -29,6 +29,8 @@ Layout:
     tfex_common.levels      price ladder, option walls, plan legs with risk-reward
     tfex_common.lifecycle   started / finished / failed notices for long-running jobs
 """
+import importlib
+
 from .constants import (
     BKK_TZ,
     CHARM_CLAMP,
@@ -56,16 +58,7 @@ from .thor import (
     select_dynamic_thor_rate,
     to_decimal_rate,
 )
-from .turso import (
-    execute_pipeline,
-    execute_sql,
-    normalize_url,
-    parse_result,
-    redact,
-    to_arg,
-)
 from .levels import Level, LevelBook, plan_leg
-from .lifecycle import Lifecycle, run_failed, run_finished, run_started, safe_error_text
 from .report import (
     DIVIDER,
     TELEGRAM_LIMIT,
@@ -74,7 +67,39 @@ from .report import (
     rr,
     sub,
 )
-from .telegram import escape_html, send_alert, send_document
+
+_LAZY_IMPORTS = {
+    "execute_pipeline": (".turso", "execute_pipeline"),
+    "execute_sql": (".turso", "execute_sql"),
+    "normalize_url": (".turso", "normalize_url"),
+    "parse_result": (".turso", "parse_result"),
+    "redact": (".turso", "redact"),
+    "to_arg": (".turso", "to_arg"),
+    "escape_html": (".telegram", "escape_html"),
+    "send_alert": (".telegram", "send_alert"),
+    "send_document": (".telegram", "send_document"),
+    "Lifecycle": (".lifecycle", "Lifecycle"),
+    "run_failed": (".lifecycle", "run_failed"),
+    "run_finished": (".lifecycle", "run_finished"),
+    "run_started": (".lifecycle", "run_started"),
+    "safe_error_text": (".lifecycle", "safe_error_text"),
+}
+_LAZY_SUBMODULES = {"turso", "telegram", "lifecycle"}
+
+
+def __getattr__(name: str):
+    if name in _LAZY_IMPORTS:
+        module_name, attr_name = _LAZY_IMPORTS[name]
+        module = importlib.import_module(module_name, __name__)
+        val = getattr(module, attr_name)
+        globals()[name] = val
+        return val
+    if name in _LAZY_SUBMODULES:
+        module = importlib.import_module(f".{name}", __name__)
+        globals()[name] = module
+        return module
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 __version__ = "0.6.0"
 

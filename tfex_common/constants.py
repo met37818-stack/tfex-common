@@ -8,7 +8,7 @@ BKK_TZ = datetime.timezone(datetime.timedelta(hours=7))
 CONTRACT_MULTIPLIER = 200.0  # THB per SET50 index point
 
 # Round-turn fee per leg: 2 sides x FEE_PER_SIDE_THB THB / 200 THB per point.
-FEE_PER_SIDE_THB = float(os.getenv("FEE_PER_SIDE_THB", "20.0"))
+FEE_PER_SIDE_THB = float((os.getenv("FEE_PER_SIDE_THB") or "").strip() or "20.0")
 COMMISSION_PER_LEG_PTS = (2.0 * FEE_PER_SIDE_THB) / CONTRACT_MULTIPLIER  # 0.20 pts
 COMMISSION_2LEG_PTS = 2.0 * COMMISSION_PER_LEG_PTS                       # 0.40 pts (80 THB)
 COMMISSION_3LEG_PTS = 3.0 * COMMISSION_PER_LEG_PTS                       # 0.60 pts (120 THB)
@@ -24,7 +24,7 @@ CHARM_CLAMP = 5000.0
 # Official SET holidays. Sourced from the SET holiday calendar; the 2026 list has 20
 # days (including 2026-10-16, which was missing from tfex-quant-analytics before the
 # 2026-11-22 review), 2027 has 18, 2028 has 15.
-SET_HOLIDAYS = {
+SET_HOLIDAYS = frozenset({
     # 2026
     "2026-01-01", "2026-01-02", "2026-03-03", "2026-04-06", "2026-04-13",
     "2026-04-14", "2026-04-15", "2026-05-01", "2026-05-04", "2026-06-01",
@@ -39,4 +39,4 @@ SET_HOLIDAYS = {
     "2028-01-03", "2028-02-10", "2028-04-06", "2028-04-13", "2028-04-14",
     "2028-05-01", "2028-05-05", "2028-06-05", "2028-07-17", "2028-07-28",
     "2028-08-14", "2028-10-13", "2028-10-23", "2028-12-05", "2028-12-11",
-}
+})

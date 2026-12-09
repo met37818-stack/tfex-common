@@ -34,7 +34,7 @@ class TestTHORUnit(unittest.TestCase):
             select_dynamic_thor_rate({"1m": 45.0}, dte=30)
 
     def test_none_zero_negative_become_none(self):
-        for bad in (None, 0, 0.0, -1.0):
+        for bad in (None, 0, 0.0, -1.0, float("nan"), float("inf"), float("-inf")):
             self.assertIsNone(to_decimal_rate(bad))
 
     def test_discount_factor_impact_of_the_old_bug(self):
@@ -94,6 +94,14 @@ class TestTHORFetch(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             fetch_thor_rates_record(fake_execute, "http://x", "t")
+
+    def test_fetch_succeeds_when_only_overnight_is_null(self):
+        def fake_execute(url, token, sql, args=None):
+            return (["a", "b", "c", "d"], [[None, 1.1, None, None]])
+
+        rec = fetch_thor_rates_record(fake_execute, "http://x", "t")
+        self.assertIsNone(rec["overnight"])
+        self.assertEqual(rec["1m"], 1.1)
 
 
 if __name__ == "__main__":
