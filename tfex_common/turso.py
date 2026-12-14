@@ -112,6 +112,10 @@ def execute_sql(pipeline_url: str, auth_token: str, sql: str, args: Optional[Lis
 
     Returns (columns, rows). Raises RuntimeError for SQL errors and unexpected
     envelopes, and re-raises the last transport error when every attempt fails.
+
+    Note: `max_attempts` defaults to 3 (`DEFAULT_MAX_ATTEMPTS`). For heavy
+    read-only queries, callers can pass `max_attempts=1` to avoid 3x retry
+    amplification (and multiplied Rows Read) on 5xx responses or timeouts.
     """
     if max_attempts <= 0:
         raise ValueError(f"max_attempts must be positive, got {max_attempts}")
@@ -199,6 +203,10 @@ def execute_pipeline(pipeline_url: str, auth_token: str,
       * any `{"type": "error"}` entry raises RuntimeError with the first message
         (deterministic, never retried);
       * the bearer token is redacted from response text that ends up in an exception.
+
+    Note: `max_attempts` defaults to 3 (`DEFAULT_MAX_ATTEMPTS`). For heavy
+    read-only queries, callers can pass `max_attempts=1` to avoid 3x retry
+    amplification (and multiplied Rows Read) on 5xx responses or timeouts.
     """
     if max_attempts <= 0:
         raise ValueError(f"max_attempts must be positive, got {max_attempts}")
