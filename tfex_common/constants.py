@@ -21,15 +21,15 @@ THOR_MAX_PCT = 25.0
 # Hard clamp for dealer charm exposure when DTE <= 2 (charm asymptote guard).
 CHARM_CLAMP = 5000.0
 
-# Official SET holidays. Sourced from the SET holiday calendar; the 2026 list has 20
-# days (including 2026-10-16, which was missing from tfex-quant-analytics before the
-# 2026-11-22 review), 2027 has 18, 2028 has 15.
+# Official SET holidays. Sourced from the SET holiday calendar; the 2026 list has 21
+# days (including 2026-10-16 and special holiday 2026-12-16), 2027 has 18, 2028 has 15.
 SET_HOLIDAYS = frozenset({
     # 2026
     "2026-01-01", "2026-01-02", "2026-03-03", "2026-04-06", "2026-04-13",
     "2026-04-14", "2026-04-15", "2026-05-01", "2026-05-04", "2026-06-01",
     "2026-06-03", "2026-07-28", "2026-07-29", "2026-08-12", "2026-10-13",
-    "2026-10-16", "2026-10-23", "2026-12-07", "2026-12-10", "2026-12-31",
+    "2026-10-16", "2026-10-23", "2026-12-07", "2026-12-10", "2026-12-16",
+    "2026-12-31",
     # 2027
     "2027-01-01", "2027-02-22", "2027-04-06", "2027-04-13", "2027-04-14",
     "2027-04-15", "2027-05-03", "2027-05-04", "2027-05-20", "2027-06-03",

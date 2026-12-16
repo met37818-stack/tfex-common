@@ -7,11 +7,13 @@ from tfex_common import constants as C
 
 class TestHolidayTable(unittest.TestCase):
 
-    def test_2026_has_20_holidays_including_oct_16(self):
-        # 2026-10-16 was missing from tfex-quant-analytics before the 2026-11-22 review
+    def test_2026_has_21_holidays_including_oct_16_and_dec_16(self):
+        # 2026-10-16 was missing from tfex-quant-analytics before the 2026-11-22 review;
+        # 2026-12-16 is a special SET holiday.
         y2026 = sorted(h for h in C.SET_HOLIDAYS if h.startswith("2026"))
-        self.assertEqual(len(y2026), 20)
+        self.assertEqual(len(y2026), 21)
         self.assertIn("2026-10-16", C.SET_HOLIDAYS)
+        self.assertIn("2026-12-16", C.SET_HOLIDAYS)
 
     def test_other_years_have_expected_counts(self):
         self.assertEqual(len([h for h in C.SET_HOLIDAYS if h.startswith("2027")]), 18)
