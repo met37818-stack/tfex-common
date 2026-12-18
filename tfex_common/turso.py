@@ -12,6 +12,7 @@ import datetime
 from email.utils import parsedate_to_datetime
 import math
 import numbers
+import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -20,6 +21,28 @@ import requests
 DEFAULT_TIMEOUT = 25
 DEFAULT_MAX_ATTEMPTS = 3
 RETRY_AFTER_CAP = 30.0
+
+_turso_thread_local = threading.local()
+_turso_adapter = requests.adapters.HTTPAdapter(pool_connections=4, pool_maxsize=4)
+_orig_requests_post = requests.post
+
+
+def _get_turso_session() -> requests.Session:
+    """Return a thread-local requests.Session with HTTP Keep-Alive pooling."""
+    session = getattr(_turso_thread_local, "session", None)
+    if session is None:
+        session = requests.Session()
+        session.mount("https://", _turso_adapter)
+        session.mount("http://", _turso_adapter)
+        _turso_thread_local.session = session
+    return session
+
+
+def _post_turso(pipeline_url: str, headers: Dict[str, str], json_body: Dict[str, Any], timeout: int):
+    """POST via pooled session unless requests.post was monkeypatched in tests."""
+    if requests.post is not _orig_requests_post:
+        return requests.post(pipeline_url, headers=headers, json=json_body, timeout=timeout)
+    return _get_turso_session().post(pipeline_url, headers=headers, json=json_body, timeout=timeout)
 
 
 def normalize_url(raw_url: str, path: str = "/v2/pipeline") -> str:
@@ -140,7 +163,7 @@ def execute_sql(pipeline_url: str, auth_token: str, sql: str, args: Optional[Lis
     for attempt in range(1, max_attempts + 1):
         delay = min(2.0 ** (attempt - 1), 8.0)
         try:
-            resp = requests.post(pipeline_url, headers=headers, json=payload, timeout=timeout)
+            resp = _post_turso(pipeline_url, headers=headers, json_body=payload, timeout=timeout)
         except requests.RequestException as exc:
             last_exc = exc
         else:
@@ -191,7 +214,8 @@ def execute_pipeline(pipeline_url: str, auth_token: str,
                      requests_list: Optional[List[Dict[str, Any]]] = None,
                      payload: Optional[Dict[str, Any]] = None,
                      max_attempts: int = DEFAULT_MAX_ATTEMPTS,
-                     timeout: int = DEFAULT_TIMEOUT) -> List[Dict[str, Any]]:
+                     timeout: int = DEFAULT_TIMEOUT,
+                     retry_on_read_timeout: bool = True) -> List[Dict[str, Any]]:
     """
     POST a v2 pipeline payload (one or more statements) and return the raw `results`.
 
@@ -207,6 +231,8 @@ def execute_pipeline(pipeline_url: str, auth_token: str,
     Note: `max_attempts` defaults to 3 (`DEFAULT_MAX_ATTEMPTS`). For heavy
     read-only queries, callers can pass `max_attempts=1` to avoid 3x retry
     amplification (and multiplied Rows Read) on 5xx responses or timeouts.
+    Set `retry_on_read_timeout=False` for writes so an ambiguous ReadTimeout
+    (after server-side commit) does not retry and duplicate/amplify rows_written.
     """
     if max_attempts <= 0:
         raise ValueError(f"max_attempts must be positive, got {max_attempts}")
@@ -232,7 +258,11 @@ def execute_pipeline(pipeline_url: str, auth_token: str,
     for attempt in range(1, max_attempts + 1):
         delay = min(2.0 ** (attempt - 1), 8.0)
         try:
-            resp = requests.post(pipeline_url, headers=headers, json=body, timeout=timeout)
+            resp = _post_turso(pipeline_url, headers=headers, json_body=body, timeout=timeout)
+        except requests.ReadTimeout as exc:
+            if not retry_on_read_timeout:
+                raise
+            last_exc = exc
         except requests.RequestException as exc:
             last_exc = exc
         else:
