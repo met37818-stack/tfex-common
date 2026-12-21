@@ -9,7 +9,7 @@ description = "Shared helpers for the TFEX SET50 pipeline: BOT THOR rates, SET c
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }
-dependencies = ["requests>=2.31.0"]
+dependencies = ["requests>=2.32.4"]
 
 [project.optional-dependencies]
 test = ["pytest>=8.0"]

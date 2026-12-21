@@ -24,11 +24,11 @@ def get_penultimate_business_day(year: int, month: int,
     requested year: a live worker should keep running, but the date may be wrong, so
     it must be visible in the logs instead of silently wrong.
     """
-    if not any(str(h).startswith(str(year)) for h in holidays):
+    if not any(str(h).startswith(f"{year:04d}-") for h in holidays):
         warnings.warn(
             f"SET_HOLIDAYS has no data for {year}: the expiry date for {year}-{month:02d} "
             f"may be wrong. Update tfex_common.constants.SET_HOLIDAYS.",
-            RuntimeWarning, stacklevel=0)
+            RuntimeWarning, stacklevel=2)
         print(f"[CALENDAR] WARNING: SET_HOLIDAYS has no data for {year} — the expiry date for "
               f"{year}-{month:02d} may be wrong. Update SET_HOLIDAYS before trading that year.")
 
@@ -68,16 +68,15 @@ def _split_series_code(series_code: str) -> Tuple[int, int]:
         raise ValueError("Empty series code")
     if code.startswith("S50"):
         code = code[3:]
-    if len(code) < 3:
+    if len(code) != 3:
         raise ValueError(f"Invalid series code: '{series_code}' (expected e.g. Z26 or S50Z26)")
     month = REVERSE_MONTH_CODES.get(code[0])
     if month is None:
         raise ValueError(f"Invalid series month character: '{code[0]}' (expected H, M, U or Z)")
-    try:
-        year_suffix = int(code[1:])
-    except ValueError as exc:
-        raise ValueError(f"Invalid series year suffix: '{code[1:]}'") from exc
-    return month, year_suffix
+    suffix = code[1:]
+    if not (suffix.isascii() and suffix.isdigit()):
+        raise ValueError(f"Invalid series year suffix: '{suffix}'")
+    return month, int(suffix)
 
 
 def get_series_expiry_date(series_code: str, ref_date: datetime.date,

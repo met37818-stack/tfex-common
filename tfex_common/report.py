@@ -205,24 +205,53 @@ class Report:
             msg = self._render(measured, inferred)
 
         if len(msg) > limit:
-            keep = max(0, limit - len(TRUNCATION_NOTICE) - 1)
+            if limit <= 0:
+                return ""
+            if limit <= len(TRUNCATION_NOTICE) + 1:
+                return _sanitize_truncated_html(msg, limit)
+            keep = limit - len(TRUNCATION_NOTICE) - 1
             cut = msg[:keep].rsplit("\n", 1)[0]
+            if not cut:
+                cut = msg[:keep]
             cut = _sanitize_truncated_html(cut, keep)
             msg = cut + "\n" + TRUNCATION_NOTICE
         return msg
 
 
 def _sanitize_truncated_html(text: str, max_len: int) -> str:
-    text = re.sub(r"<[^>]*$", "", text)
+    # Delegate without importing requests (report must remain importable without requests).
+    if max_len <= 0:
+        return ""
+    cut = text[:max_len]
+    cut = re.sub(r"<[^>]*$", "", cut)
+    cut = re.sub(r"&[a-zA-Z0-9#]{0,12}$", "", cut)
+    tag_re = re.compile(
+        r"<(/?)(b|i|code|pre|a)(?:\s+href=(?:\"https?://[^\"<>]+\"|'https?://[^'<>]+'))?>",
+        re.IGNORECASE,
+    )
     open_tags: List[str] = []
-    for m in re.finditer(r"<(/?)(b|i|code|pre|a)(?:\s+[^>]*)?>", text, re.IGNORECASE):
+    for m in tag_re.finditer(cut):
         is_close, tag = m.group(1), m.group(2).lower()
         if not is_close:
             open_tags.append(tag)
         elif open_tags and open_tags[-1] == tag:
             open_tags.pop()
     closing = "".join(f"</{t}>" for t in reversed(open_tags))
-    if len(text) + len(closing) <= max_len:
-        return text + closing
-    plain = re.sub(r"<[^>]+>", "", text)
+    if len(cut) + len(closing) <= max_len:
+        return cut + closing
+    trim = max(0, max_len - len(closing))
+    if trim > 0:
+        sub_cut = re.sub(r"<[^>]*$", "", cut[:trim])
+        sub_cut = re.sub(r"&[a-zA-Z0-9#]{0,12}$", "", sub_cut)
+        open_tags = []
+        for m in tag_re.finditer(sub_cut):
+            is_close, tag = m.group(1), m.group(2).lower()
+            if not is_close:
+                open_tags.append(tag)
+            elif open_tags and open_tags[-1] == tag:
+                open_tags.pop()
+        sub_closing = "".join(f"</{t}>" for t in reversed(open_tags))
+        if len(sub_cut) + len(sub_closing) <= max_len:
+            return sub_cut + sub_closing
+    plain = re.sub(r"</?(?:b|i|code|pre|a)(?:\s+href=(?:\"[^\"]*\"|'[^']*'))?>", "", cut, flags=re.IGNORECASE)
     return plain[:max_len]

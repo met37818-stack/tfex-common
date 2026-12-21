@@ -11,6 +11,9 @@ into four repositories and had to be fixed four times.
 | `tfex_common.turso` | `execute_turso_sql` (+ `normalize_turso_url`, `to_turso_arg`) in 4 repos, and the multi-statement CDC batch writer (`execute_pipeline`) in `tfex-intraday-collector` |
 | `tfex_common.telegram` | `send_telegram_alert` / `send_telegram_document` in 3 repos |
 | `tfex_common.constants` | `CONTRACT_MULTIPLIER`, commission hurdles, `THOR_MAX_PCT`, `BKK_TZ` |
+| `tfex_common.report` | shared Telegram report template (`Report`, `bullet`, `sub`, `rr`) and 4096-char HTML truncation |
+| `tfex_common.levels` | `Level`, `LevelBook`, and direction-validated `plan_leg` formatting |
+| `tfex_common.lifecycle` | `▶️ / ✅ / 🚨` run lifecycle notifications with redacted errors |
 
 ## What was actually broken (and is now locked by tests)
 
@@ -148,9 +151,9 @@ repo code, zero mismatches):
 ### Holiday-table superset
 
 `tfex-eod-collector` and `tfex-intraday-collector` ship 38 holidays (2026–2027);
-this package ships 53 (2026–2028). Every date in the smaller tables is present here,
-and all three tables agree on 2026 (20 days) and 2027 (18 days) — adopting the
-package therefore also gives those two repos 2028 coverage they currently lack.
+this package ships 54 (2026–2028: 21 in 2026 including `2026-10-16` and `2026-12-16`,
+18 in 2027, and 15 in 2028). Adopting this package gives consuming repos unified
+2026–2028 holiday coverage.
 
 ### Differences that are deliberate, not accidental
 

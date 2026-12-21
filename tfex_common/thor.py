@@ -13,17 +13,26 @@ from .constants import THOR_MAX_PCT
 THOR_TENORS = ("overnight", "1m", "3m", "6m")
 
 
+def _parse_optional_float(val) -> Optional[float]:
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, str):
+        cleaned = val.strip()
+        if cleaned in ("", "-", "N/A", "null", "None"):
+            return None
+        return float(cleaned)
+    return float(val)
+
+
 def to_decimal_rate(val, label: str = "") -> Optional[float]:
     """
     Convert a BOT THOR reading (percent p.a.) into a decimal annual rate.
 
-    Returns None for missing/non-positive/non-finite input, raises ValueError when the
+    Returns None for missing/bool/non-positive/non-finite input, raises ValueError when the
     value is above THOR_MAX_PCT (i.e. the caller fed something that is not a percent rate).
     """
-    if val is None:
-        return None
-    pct = float(val)
-    if not math.isfinite(pct) or pct <= 0:
+    pct = _parse_optional_float(val)
+    if pct is None or not math.isfinite(pct) or pct <= 0:
         return None
     if pct > THOR_MAX_PCT:
         raise ValueError(
@@ -72,10 +81,10 @@ def parse_thor_row(row) -> Dict[str, Optional[float]]:
         return {tenor: None for tenor in THOR_TENORS}
     values = list(row) + [None] * 4
     return {
-        "overnight": float(values[0]) if values[0] is not None else None,
-        "1m": float(values[1]) if values[1] is not None else None,
-        "3m": float(values[2]) if values[2] is not None else None,
-        "6m": float(values[3]) if values[3] is not None else None,
+        "overnight": _parse_optional_float(values[0]),
+        "1m": _parse_optional_float(values[1]),
+        "3m": _parse_optional_float(values[2]),
+        "6m": _parse_optional_float(values[3]),
     }
 
 

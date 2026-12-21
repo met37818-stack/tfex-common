@@ -185,9 +185,82 @@ class TestExecute(unittest.TestCase):
         with self.assertRaises(ValueError):
             turso.execute_sql("http://x", "t", "   ")
 
+    def test_empty_auth_token_rejected(self):
+        with self.assertRaises(ValueError):
+            turso.execute_sql("http://x", "   ", "SELECT 1")
+        with self.assertRaises(ValueError):
+            turso.execute_pipeline("http://x", "", requests_list=[{"type": "close"}])
 
-if __name__ == "__main__":
-    unittest.main()
+    def test_normalize_url_rejects_insecure_http_and_bad_urls(self):
+        with self.assertRaises(ValueError):
+            turso.normalize_url("http://db.turso.io")
+        with self.assertRaises(ValueError):
+            turso.normalize_url("   ")
+        with self.assertRaises(ValueError):
+            turso.normalize_url("https://db.turso.io?foo=1")
+        self.assertEqual(
+            turso.normalize_url("http://db.turso.io", allow_insecure_http=True),
+            "http://db.turso.io/v2/pipeline",
+        )
+
+    def test_to_arg_blob_and_decimal_and_parse_blob(self):
+        import base64
+        from decimal import Decimal
+
+        self.assertEqual(
+            turso.to_arg(b"hi"),
+            {"type": "blob", "base64": base64.b64encode(b"hi").decode("ascii")},
+        )
+        self.assertEqual(turso.to_arg(Decimal("12.5")), {"type": "float", "value": 12.5})
+        self.assertEqual(turso.to_arg(Decimal("NaN")), {"type": "null"})
+        _, rows = turso.parse_result({
+            "response": {"result": {
+                "cols": [{"name": "b"}],
+                "rows": [[{"type": "blob", "base64": base64.b64encode(b"ok").decode("ascii")}]],
+            }}
+        })
+        self.assertEqual(rows, [[b"ok"]])
+
+    def test_execute_sql_retry_on_read_timeout_false_and_host_redaction(self):
+        calls = {"n": 0}
+
+        def timeout_post(*a, **k):
+            calls["n"] += 1
+            raise turso.requests.ReadTimeout("timed out connecting to secret-db.turso.io")
+
+        with patch.object(turso.requests, "post", side_effect=timeout_post):
+            with self.assertRaises(turso.requests.ReadTimeout):
+                turso.execute_sql("https://secret-db.turso.io/v2/pipeline", "tok", "SELECT 1",
+                                  max_attempts=3, retry_on_read_timeout=False)
+        self.assertEqual(calls["n"], 1)
+        redacted = turso.redact("err https://secret-db.turso.io/v2/pipeline secret-db.turso.io", "tok",
+                                extra_url="https://secret-db.turso.io/v2/pipeline")
+        self.assertNotIn("secret-db.turso.io", redacted)
+
+    def test_retry_delay_handles_unicode_and_negative_values(self):
+        self.assertEqual(turso._retry_delay(2, "²"), 2.0)
+        self.assertEqual(turso._retry_delay(1, "-5"), 0.0)
+        self.assertEqual(turso._retry_delay(2, "nan"), 2.0)
+
+    def test_thread_local_sessions_have_independent_adapters(self):
+        import threading
+
+        adapters = []
+
+        def worker():
+            s = turso._get_turso_session()
+            adapters.append(s.get_adapter("https://example.com"))
+            turso.close_turso_session()
+
+        t1 = threading.Thread(target=worker)
+        t2 = threading.Thread(target=worker)
+        t1.start()
+        t1.join()
+        t2.start()
+        t2.join()
+        self.assertEqual(len(adapters), 2)
+        self.assertIsNot(adapters[0], adapters[1])
+
 
 class TestNormalizeBareHost(unittest.TestCase):
     def test_bare_host_gets_https(self):

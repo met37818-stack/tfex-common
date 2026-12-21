@@ -1,5 +1,6 @@
 """Shared constants for the TFEX SET50 pipeline."""
 import datetime
+import math
 import os
 
 # Thailand has no DST, so a fixed +07:00 offset is exact and avoids a pytz dependency.
@@ -7,8 +8,17 @@ BKK_TZ = datetime.timezone(datetime.timedelta(hours=7))
 
 CONTRACT_MULTIPLIER = 200.0  # THB per SET50 index point
 
+
+def _parse_fee_per_side(raw: str) -> float:
+    cleaned = (raw or "").strip() or "20.0"
+    value = float(cleaned)
+    if not math.isfinite(value) or value < 0:
+        raise ValueError(f"FEE_PER_SIDE_THB must be finite and >= 0, got {raw!r}")
+    return value
+
+
 # Round-turn fee per leg: 2 sides x FEE_PER_SIDE_THB THB / 200 THB per point.
-FEE_PER_SIDE_THB = float((os.getenv("FEE_PER_SIDE_THB") or "").strip() or "20.0")
+FEE_PER_SIDE_THB = _parse_fee_per_side(os.getenv("FEE_PER_SIDE_THB") or "")
 COMMISSION_PER_LEG_PTS = (2.0 * FEE_PER_SIDE_THB) / CONTRACT_MULTIPLIER  # 0.20 pts
 COMMISSION_2LEG_PTS = 2.0 * COMMISSION_PER_LEG_PTS                       # 0.40 pts (80 THB)
 COMMISSION_3LEG_PTS = 3.0 * COMMISSION_PER_LEG_PTS                       # 0.60 pts (120 THB)

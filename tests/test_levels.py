@@ -95,6 +95,16 @@ class TestPlanLeg(unittest.TestCase):
         self.assertEqual(_price(float("-inf")), "<code>n/a</code>")
         self.assertEqual(_price(1000.5, 1), "<code>1000.5</code>")
 
+    def test_inverted_stop_reports_na(self):
+        line = plan_leg("long", 980, 982, stop=990, targets=[960])
+        self.assertIn("R:R n/a", line)
+        line_short = plan_leg("short", 1000, 1002, stop=990, targets=[1020])
+        self.assertIn("R:R n/a", line_short)
+
+    def test_level_render_guards_non_finite_oi(self):
+        self.assertEqual(Level(1000, float("nan")).render(), "<code>1000</code>")
+        self.assertEqual(Level(1000, float("inf")).render(), "<code>1000</code>")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -235,6 +235,30 @@ class TestContextManager(unittest.TestCase):
             pass
         self.assertEqual(self.cap.calls, [])
 
+    def test_string_system_exit_is_failure(self):
+        with self.assertRaises(SystemExit):
+            with Lifecycle("job", bot_token="t", chat_id="c"):
+                raise SystemExit("fatal configuration error")
+        texts = [c[2] for c in self.cap.calls]
+        self.assertIn("ล้มเหลว", texts[1])
+        self.assertIn("exit 1", texts[1])
+        self.assertIn("fatal configuration error", texts[1])
+
+    def test_safe_error_text_redacts_libsql_bearer_and_jwt(self):
+        raw = (
+            "err libsql://my-db.turso.io wss://my-db.turso.io "
+            "Authorization: Bearer abc123token "
+            "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.signature123"
+        )
+        out = safe_error_text(raw)
+        self.assertNotIn("my-db.turso.io", out)
+        self.assertNotIn("abc123token", out)
+        self.assertNotIn("signature123", out)
+
+    def test_all_none_summary_reports_no_counters(self):
+        run_finished("job", 1.0, summary={"a": None, "b": ""}, bot_token="t", chat_id="c")
+        self.assertIn("ไม่มีตัวนับเพิ่มเติม", self.cap.calls[0][2])
+
 
 if __name__ == "__main__":
     unittest.main()
