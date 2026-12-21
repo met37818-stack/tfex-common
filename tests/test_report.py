@@ -111,6 +111,11 @@ class TestTelegramLimit(unittest.TestCase):
         self.assertLessEqual(len(msg), TELEGRAM_LIMIT)
         self.assertEqual(msg.count("<code>"), msg.count("</code>"))
 
+    def test_tiny_limit_is_strictly_respected(self):
+        r = _report()
+        msg = r.build_telegram(limit=20)
+        self.assertLessEqual(len(msg), 20)
+
 
 class TestRiskReward(unittest.TestCase):
     def test_long(self):

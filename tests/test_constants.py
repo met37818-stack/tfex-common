@@ -25,7 +25,8 @@ class TestHolidayTable(unittest.TestCase):
 
     def test_weekends_are_not_listed(self):
         for h in C.SET_HOLIDAYS:
-            self.assertIsInstance(h, str)
+            d = datetime.date.fromisoformat(h)
+            self.assertNotIn(d.weekday(), (5, 6), f"{h} falls on a weekend")
 
 
 class TestTimeAndCommission(unittest.TestCase):
@@ -43,14 +44,12 @@ class TestTimeAndCommission(unittest.TestCase):
         self.assertEqual(C.CONTRACT_MULTIPLIER, 200.0)
 
     def test_empty_fee_per_side_env_uses_default(self):
-        import importlib
-        import os
-        from unittest.mock import patch
-
-        with patch.dict(os.environ, {"FEE_PER_SIDE_THB": ""}):
-            reloaded = importlib.reload(C)
-            self.assertEqual(reloaded.FEE_PER_SIDE_THB, 20.0)
-        importlib.reload(C)
+        self.assertEqual(C._parse_fee_per_side(""), 20.0)
+        self.assertEqual(C._parse_fee_per_side("   "), 20.0)
+        self.assertEqual(C._parse_fee_per_side("25"), 25.0)
+        for bad in ("-1", "nan", "inf", "abc"):
+            with self.assertRaises(ValueError):
+                C._parse_fee_per_side(bad)
 
     def test_package_imports_without_requests(self):
         import subprocess

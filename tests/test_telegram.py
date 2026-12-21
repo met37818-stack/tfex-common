@@ -147,6 +147,61 @@ class TestSendDocument(unittest.TestCase):
         self.assertNotIn(TOKEN, out)
         self.assertIn("***", out)
 
+    def test_caption_truncated_to_1024(self):
+        captured = {}
+
+        class R:
+            status_code = 200
+            text = ""
+
+        def fake_post(url, data=None, files=None, timeout=None):
+            captured.update(data)
+            return R()
+
+        with patch.object(telegram.requests, "post", side_effect=fake_post), redirect_stdout(io.StringIO()):
+            ok = telegram.send_document(TOKEN, "1", b"x", "f.xlsx", caption="<b>" + "a" * 1500 + "</b>")
+        self.assertTrue(ok)
+        self.assertLessEqual(len(captured["caption"]), 1024)
+        self.assertEqual(captured["caption"].count("<b>"), captured["caption"].count("</b>"))
+
+
+class TestTelegramHardening(unittest.TestCase):
+    def test_prose_angle_brackets_not_mistaken_for_tag(self):
+        out = telegram.escape_html("price a<b and c>d")
+        self.assertEqual(out, "price a&lt;b and c&gt;d")
+
+    def test_redos_input_completes_quickly(self):
+        import time
+
+        t0 = time.monotonic()
+        telegram.escape_html("<a" + " " * 25000)
+        elapsed = time.monotonic() - t0
+        self.assertLess(elapsed, 0.5)
+
+    def test_invalid_bot_token_rejected(self):
+        self.assertFalse(telegram.send_alert("123:abc/../../bad", "1", "hi"))
+        self.assertFalse(telegram.send_alert("123:abc?x=1", "1", "hi"))
+
+    def test_send_alert_retries_network_error(self):
+        calls = {"n": 0}
+
+        class R:
+            status_code = 200
+            text = ""
+
+        def flaky(*a, **k):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise telegram.requests.ConnectionError(f"boom /bot{TOKEN}/sendMessage")
+            return R()
+
+        with patch.object(telegram.requests, "post", side_effect=flaky), \
+             patch.object(telegram.time, "sleep", lambda *_: None), \
+             redirect_stdout(io.StringIO()):
+            ok = telegram.send_alert(TOKEN, "1", "hi", max_attempts=2)
+        self.assertTrue(ok)
+        self.assertEqual(calls["n"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

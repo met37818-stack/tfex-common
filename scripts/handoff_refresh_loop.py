@@ -18,21 +18,26 @@ log: %LOCALAPPDATA%\\hermes\\logs\\handoff-refresh.log
 """
 import argparse
 import datetime
+import math
 import os
 import subprocess
 import sys
+import tempfile
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 UPDATER = os.path.join(HERE, "update_handoff.py")
-DEFAULT_LOG = os.path.join(os.path.expandvars(r"%LOCALAPPDATA%"), "hermes", "logs", "handoff-refresh.log")
+_LOCAL_BASE = os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()
+DEFAULT_LOG = os.path.join(_LOCAL_BASE, "hermes", "logs", "handoff-refresh.log")
 BKK = datetime.timezone(datetime.timedelta(hours=7))
 
 
 def log(message: str, path: str) -> None:
     stamp = datetime.datetime.now(BKK).strftime("%Y-%m-%d %H:%M:%S ICT")
     line = f"[{stamp}] {message}"
-    os.makedirs(os.path.dirname(path), exist_ok=True)
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
     with open(path, "a", encoding="utf-8") as fh:
         fh.write(line + "\n")
     try:
@@ -44,7 +49,7 @@ def log(message: str, path: str) -> None:
 def run_once(log_path: str, verbose: bool = False) -> int:
     """เรียก updater หนึ่งรอบ เก็บ output ลง log (ใช้ python ตัวเดียวกับที่รัน loop)"""
     cmd = [sys.executable, UPDATER, "--push"]
-    started = time.time()
+    started = time.monotonic()
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=600)
     except subprocess.TimeoutExpired:
@@ -65,7 +70,7 @@ def run_once(log_path: str, verbose: bool = False) -> int:
     else:
         log(f"ล้มเหลว (exit {proc.returncode}): {tail or err[:200]}", log_path)
     if verbose:
-        log(f"ใช้เวลา {time.time() - started:.1f} วิ", log_path)
+        log(f"ใช้เวลา {time.monotonic() - started:.1f} วิ", log_path)
     return proc.returncode
 
 
@@ -77,6 +82,9 @@ def main() -> int:
     ap.add_argument("--verbose", action="store_true", help="บันทึกเวลาที่ใช้แต่ละรอบด้วย")
     args = ap.parse_args()
 
+    if not math.isfinite(args.interval_hours) or args.interval_hours <= 0:
+        ap.error("--interval-hours must be a finite positive number")
+
     log(f"เริ่ม loop (ทุก {args.interval_hours:g} ชม., pid {os.getpid()})", args.log)
     if args.once:
         return run_once(args.log, args.verbose)
@@ -85,12 +93,17 @@ def main() -> int:
     while True:
         try:
             run_once(args.log, args.verbose)
+            time.sleep(interval)
         except KeyboardInterrupt:
             log("ถูกสั่งหยุด", args.log)
             return 0
         except Exception as exc:  # noqa: BLE001 - ห้ามหลุดออกจาก loop
             log(f"รอบนี้พัง: {type(exc).__name__}: {exc}", args.log)
-        time.sleep(interval)
+            try:
+                time.sleep(min(interval, 60.0))
+            except KeyboardInterrupt:
+                log("ถูกสั่งหยุด", args.log)
+                return 0
 
 
 if __name__ == "__main__":

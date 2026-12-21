@@ -33,11 +33,16 @@ from .constants import BKK_TZ
 from .report import Report, bullet
 from .telegram import send_alert
 
+from .turso import redact
+
 # Patchable in tests; keeps the real sender out of the module namespace lookups.
 _send = send_alert
 
-_TOKEN_IN_TEXT = re.compile(r"bot\d+:[A-Za-z0-9_-]+")
-_URL_IN_TEXT = re.compile(r"https?://\S+")
+_TOKEN_IN_TEXT = re.compile(r"bot\d+:[A-Za-z0-9_-]+", re.IGNORECASE)
+_BARE_TG_TOKEN = re.compile(r"\b\d{7,}:[A-Za-z0-9_-]{20,}\b")
+_BEARER_IN_TEXT = re.compile(r"Bearer\s+\S+", re.IGNORECASE)
+_JWT_IN_TEXT = re.compile(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
+_URL_IN_TEXT = re.compile(r"(?:https?|wss?|libsql)://\S+", re.IGNORECASE)
 _MAX_ERROR_CHARS = 300
 
 
@@ -58,14 +63,19 @@ def _dispatch(text: str, bot_token: Optional[str], chat_id: Optional[str]) -> bo
         return False
 
 
-def safe_error_text(error) -> str:
-    """Exception summary safe to publish: type, message, no URLs, no bot token."""
+def safe_error_text(error, extra_secret: Optional[str] = None) -> str:
+    """Exception summary safe to publish: type, message, no URLs, no tokens/JWTs."""
     if isinstance(error, BaseException):
         text = f"{type(error).__name__}: {error}"
     else:
         text = str(error)
     text = _TOKEN_IN_TEXT.sub("bot<redacted>", text)
+    text = _BARE_TG_TOKEN.sub("bot<redacted>", text)
+    text = _BEARER_IN_TEXT.sub("Bearer <redacted>", text)
+    text = _JWT_IN_TEXT.sub("<jwt>", text)
     text = _URL_IN_TEXT.sub("<url>", text)
+    if extra_secret and len(str(extra_secret).strip()) >= 8:
+        text = redact(text, extra_secret)
     text = " ".join(text.split())
     if len(text) > _MAX_ERROR_CHARS:
         text = text[:_MAX_ERROR_CHARS] + "…"
@@ -104,7 +114,7 @@ def run_started(
     )
     for line in _detail_lines(detail):
         rep.add_measured(line)
-    if started_at:
+    if started_at is not None:
         started_str = datetime.datetime.fromtimestamp(started_at, tz=BKK_TZ).strftime("%Y-%m-%d %H:%M:%S ICT")
         rep.add_measured(bullet(f"<b>เริ่มเมื่อ</b>: <code>{started_str}</code>"))
     return _dispatch(rep.build_telegram(), bot_token, chat_id)
@@ -126,9 +136,10 @@ def run_finished(
     subtitle = f"{safe_mode + ' · ' if safe_mode else ''}exit {exit_code} · ใช้เวลา {duration_s:.1f} วิ"
     rep = Report(title=f"✅ {safe_job} · จบงาน", subtitle=subtitle, plan_heading=None,
                  measured_heading="📋 <b>สรุป</b>", icon="")
-    for line in _detail_lines(summary):
+    lines = _detail_lines(summary)
+    for line in lines:
         rep.add_measured(line)
-    if not summary:
+    if not lines:
         rep.add_measured(bullet("ไม่มีตัวนับเพิ่มเติมในรอบนี้"))
     return _dispatch(rep.build_telegram(), bot_token, chat_id)
 
@@ -145,6 +156,7 @@ def run_failed(
     chat_id: Optional[str] = None,
 ) -> bool:
     """`🚨 job · ล้มเหลว` - sanitised error, stage and what to check next."""
+    resolved_token, _ = _credentials(bot_token, chat_id)
     safe_job = html.escape(str(job), quote=False)
     safe_mode = html.escape(str(mode), quote=False) if mode else ""
     bits = []
@@ -159,7 +171,7 @@ def run_failed(
     if stage:
         safe_stage = html.escape(str(stage), quote=False)
         rep.add_measured(bullet(f"<b>จุดที่ล้ม</b>: <code>{safe_stage}</code>"))
-    safe_err = html.escape(safe_error_text(error), quote=False)
+    safe_err = html.escape(safe_error_text(error, extra_secret=resolved_token or None), quote=False)
     rep.add_measured(bullet(f"<b>Error</b>: <code>{safe_err}</code>"))
     rep.add_watch("เปิด GitHub Actions run นี้เพื่อดู stack trace เต็ม · ถ้าเป็น network/session ให้ตรวจ credential ก่อน")
     return _dispatch(rep.build_telegram(), bot_token, chat_id)
@@ -184,10 +196,12 @@ class Lifecycle:
         self.bot_token = bot_token
         self.chat_id = chat_id
         self.started_at: Optional[float] = None
+        self._started_mono: Optional[float] = None
         self._completed = False
 
     def __enter__(self) -> "Lifecycle":
         self.started_at = time.time()
+        self._started_mono = time.monotonic()
         if self.enabled:
             run_started(self.job, self.mode, self.detail,
                         bot_token=self.bot_token, chat_id=self.chat_id,
@@ -195,7 +209,7 @@ class Lifecycle:
         return self
 
     def elapsed(self) -> float:
-        return (time.time() - self.started_at) if self.started_at else 0.0
+        return max(0.0, time.monotonic() - self._started_mono) if self._started_mono is not None else 0.0
 
     def finished(self, summary: Optional[Dict[str, object]] = None, exit_code: int = 0) -> bool:
         if not self.enabled or self._completed:
@@ -216,9 +230,17 @@ class Lifecycle:
             self.finished()          # no-op when the caller already sent it
             return False
         if issubclass(exc_type, SystemExit):
-            code = exc.code if isinstance(exc.code, int) else 0
+            if exc.code is None:
+                code = 0
+                msg = ""
+            elif isinstance(exc.code, int):
+                code = int(exc.code)
+                msg = f"จบด้วย exit code {code}"
+            else:
+                code = 1
+                msg = str(exc.code)
             if code:
-                self.failed(f"จบด้วย exit code {code}", stage="controlled abort", exit_code=code)
+                self.failed(msg, stage="controlled abort", exit_code=code)
             else:
                 self.finished(exit_code=0)
             return False

@@ -60,6 +60,16 @@ UPDATED_RE = re.compile(r"(<!-- AUTO:UPDATED -->)(.*?)(<!-- /AUTO:UPDATED -->)")
 PASSED_RE = re.compile(r"(\d+) passed")
 
 
+def _md_cell(value: str) -> str:
+    return str(value).replace("\r", " ").replace("\n", " ").replace("|", "\\|").replace("`", "'")
+
+
+def _subproc_env() -> Dict[str, str]:
+    env = dict(os.environ)
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    return env
+
+
 # --------------------------------------------------------------------------- gh
 def gh_bin() -> str:
     env = os.environ.get("GH_BIN")
@@ -74,31 +84,51 @@ def gh_bin() -> str:
     sys.exit("ไม่พบ gh CLI — ตั้ง GH_BIN หรือติดตั้ง gh ก่อน (winget install GitHub.cli)")
 
 
-def gh(args: List[str], quiet: bool = True) -> str:
-    proc = subprocess.run([gh_bin()] + args, capture_output=True, text=True, encoding="utf-8")
-    if proc.returncode != 0:
+def gh(args: List[str], quiet: bool = True, required: bool = False) -> str:
+    try:
+        proc = subprocess.run(
+            [gh_bin()] + args,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=60,
+            env=_subproc_env(),
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        if required:
+            raise RuntimeError(f"gh {' '.join(args[:2])} failed: {exc}") from exc
         if not quiet:
-            sys.stderr.write(proc.stderr[-500:])
+            sys.stderr.write(f"gh error: {exc}\n")
+        return ""
+    if proc.returncode != 0:
+        if required:
+            raise RuntimeError(f"gh {' '.join(args[:2])} exited {proc.returncode}: {(proc.stderr or '')[-200:]}")
+        if not quiet:
+            sys.stderr.write((proc.stderr or "")[-500:])
         return ""
     return proc.stdout.strip()
 
 
-def gh_json(args: List[str]):
-    out = gh(args)
+def gh_json(args: List[str], required: bool = False):
+    out = gh(args, required=required)
     if not out:
+        if required:
+            raise RuntimeError(f"Empty JSON response from gh {' '.join(args[:2])}")
         return None
     try:
         return json.loads(out)
-    except json.JSONDecodeError:
+    except json.JSONDecodeError as exc:
+        if required:
+            raise RuntimeError(f"Invalid JSON from gh {' '.join(args[:2])}") from exc
         return None
 
 
 # ------------------------------------------------------------------- collectors
 def pin_of(repo: str) -> str:
     """commit ที่ pin อยู่ใน requirements.txt บน main ('' ถ้าไม่มี)"""
-    raw = gh([c for c in [
+    raw = gh([
         "api", f"repos/{OWNER}/{repo}/contents/requirements.txt?ref=main", "--jq", ".content"
-    ]])
+    ], required=True)
     if not raw:
         return ""
     try:
@@ -106,13 +136,16 @@ def pin_of(repo: str) -> str:
     except Exception:
         return ""
     for line in text.splitlines():
-        if "tfex-common" in line and "@" in line:
-            return line.rsplit("@", 1)[1].strip()
+        stripped = line.split("#", 1)[0].strip()
+        if not stripped:
+            continue
+        if "tfex-common" in stripped and "@" in stripped:
+            return stripped.rsplit("@", 1)[1].strip()
     return ""
 
 
 def open_prs(repo: str) -> int:
-    data = gh_json(["pr", "list", "--repo", f"{OWNER}/{repo}", "--state", "open", "--json", "number"])
+    data = gh_json(["pr", "list", "--repo", f"{OWNER}/{repo}", "--state", "open", "--json", "number"], required=True)
     return len(data or [])
 
 
@@ -133,7 +166,7 @@ def latest_main_run(repo: str, workflow: str = "tests.yml") -> Dict[str, str]:
     if not data:
         # fallback: repo ที่ยังไม่มีไฟล์ workflow ชื่อนี้ — ใช้พฤติกรรมเดิม
         data = gh_json(["run", "list", "--repo", f"{OWNER}/{repo}", "--branch", "main",
-                        "--limit", "8", "--json", json_fields]) or []
+                        "--limit", "8", "--json", json_fields], required=True) or []
     for run in data:
         if run.get("status") == "completed":
             return run
@@ -150,7 +183,7 @@ def passed_count(repo: str, run_id) -> Optional[int]:
 
 def tags_of(repo: str) -> List[Tuple[str, str, str]]:
     """[(tag, short_sha, subject)] เรียงตามชื่อแบบ version"""
-    refs = gh_json(["api", f"repos/{OWNER}/{repo}/git/refs/tags"]) or []
+    refs = gh_json(["api", f"repos/{OWNER}/{repo}/git/refs/tags"], required=True) or []
     out = []
     for ref in refs:
         name = ref["ref"].split("/", 2)[-1]
@@ -166,7 +199,8 @@ def tags_of(repo: str) -> List[Tuple[str, str, str]]:
 
     def key(item):
         parts = re.findall(r"\d+", item[0])
-        return tuple(int(p) for p in parts) if parts else (0,)
+        is_prerelease = 0 if re.search(r"-(?:alpha|beta|rc)", item[0], re.I) else 1
+        return (tuple(int(p) for p in parts[:3]) if parts else (0,), is_prerelease, item[0])
 
     return sorted(out, key=key)
 
@@ -188,14 +222,18 @@ def build_status_block(rows: List[dict]) -> str:
     for row in rows:
         pin = "—"
         if row["pin"]:
-            tag = row.get("pin_tag") or ""
-            pin = f"`{row['pin']}`" + (f" ({tag})" if tag else "")
+            tag = _md_cell(row.get("pin_tag") or "")
+            pin_val = _md_cell(row["pin"])
+            pin = f"`{pin_val}`" + (f" ({tag})" if tag else "")
         elif row["repo"] == "tfex-common":
-            pin = f"— (tag **{row['latest_tag']}** = `{row['latest_tag_sha']}`)" if row["latest_tag"] else "—"
+            pin = (
+                f"— (tag **{_md_cell(row['latest_tag'])}** = `{_md_cell(row['latest_tag_sha'])}`)"
+                if row["latest_tag"] else "—"
+            )
         tests = f"**{row['tests']}**" if row["tests"] is not None else "?"
         total_tests += row["tests"] or 0
         lines.append(
-            f"| `{row['repo']}` | {row['role']} | {pin} | {tests} | {row['ci']} | {row['prs']} |"
+            f"| `{_md_cell(row['repo'])}` | {_md_cell(row['role'])} | {pin} | {tests} | {row['ci']} | {row['prs']} |"
         )
     # ไม่พิมพ์ยอดรวมถ้ามี repo ที่ยังไม่รู้จำนวน (โหมด --no-tests) — ตัวเลขปลอมแย่กว่าไม่มี
     if all(row["tests"] is not None for row in rows):
@@ -209,14 +247,17 @@ def build_tags_block(tags: List[Tuple[str, str, str]]) -> str:
         return "| tag | sha | เพิ่มอะไร |\n|---|---|---|"
     lines = ["| tag | sha | เพิ่มอะไร |", "|---|---|---|"]
     for name, sha, subject in tags:
-        note = CURATED_TAGS.get(name) or subject or "—"
-        lines.append(f"| {name} | `{sha}` | {note} |")
+        note = CURATED_TAGS.get(name) or _md_cell(subject) or "—"
+        lines.append(f"| {_md_cell(name)} | `{_md_cell(sha)}` | {note} |")
     return "\n".join(lines)
 
 
 def resolve_pin_tag(pin: str, tags: List[Tuple[str, str, str]]) -> str:
+    cleaned = str(pin or "").strip()
+    if not cleaned:
+        return ""
     for name, sha, _ in tags:
-        if sha == pin:
+        if cleaned == sha or cleaned == name or (len(cleaned) >= 7 and cleaned.startswith(sha)):
             return name
     return ""
 
@@ -238,8 +279,14 @@ def git_bin() -> str:
 
 
 def _git(root: str, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run([git_bin(), "-C", root] + list(args),
-                          capture_output=True, text=True, encoding="utf-8")
+    return subprocess.run(
+        [git_bin(), "-C", root] + list(args),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+        env=_subproc_env(),
+    )
 
 
 def _git_root(path: str) -> str:
@@ -249,21 +296,29 @@ def _git_root(path: str) -> str:
 
 def push_changes(path: str) -> int:
     """
-    Commit + push เฉพาะเมื่อไฟล์เปลี่ยนจริง
-
-    เรียกหลังเขียนไฟล์แล้ว และเฉพาะเมื่อผู้ใช้ขอ (--push) — ใช้โดย scheduled task
-    ที่รันตอน logon/ทุกกี่ชั่วโมง ถ้าไม่มีอะไรเปลี่ยนจะไม่สร้าง commit ขยะ
+    Commit + push เฉพาะเมื่อไฟล์เปลี่ยนจริง และไม่มีไฟล์อื่นค้างอยู่ใน index
     """
     root = _git_root(path)
     if not root:
         print("[PUSH] ไม่ใช่ git repo — ข้าม")
         return 1
     rel = os.path.relpath(os.path.abspath(path), root)
-    _git(root, "add", rel)
-    if _git(root, "diff", "--cached", "--quiet").returncode == 0:
+    staged_before = _git(root, "diff", "--cached", "--name-only")
+    if staged_before.returncode != 0:
+        print("[PUSH] ตรวจสอบ git index ไม่สำเร็จ")
+        return 1
+    unrelated = [ln.strip() for ln in staged_before.stdout.splitlines() if ln.strip() and ln.strip() != rel]
+    if unrelated:
+        print(f"[PUSH] พบไฟล์อื่นที่ staged ค้างอยู่ ({unrelated}) — ยกเลิกเพื่อความปลอดภัย")
+        return 1
+    add_res = _git(root, "add", "--", rel)
+    if add_res.returncode != 0:
+        print("[PUSH] git add ไม่สำเร็จ:", (add_res.stderr or "")[:200])
+        return 1
+    if _git(root, "diff", "--cached", "--quiet", "--", rel).returncode == 0:
         print("[PUSH] ไม่มีอะไรให้ commit")
         return 0
-    commit = _git(root, "commit", "-q", "-m", "docs: refresh handoff status (auto)")
+    commit = _git(root, "commit", "-q", "-m", "docs: refresh handoff status (auto)", "--", rel)
     if commit.returncode != 0:
         print("[PUSH] commit ไม่สำเร็จ:", (commit.stderr or "")[:200])
         return 1
@@ -284,6 +339,23 @@ def default_doc_path() -> str:
         if os.path.exists(rel):
             return os.path.normpath(rel)
     return os.path.normpath(os.path.join(here, "..", "docs", "HANDOFF.md"))
+
+
+def _write_atomic(path: str, content: str) -> None:
+    import tempfile
+
+    parent = os.path.dirname(os.path.abspath(path))
+    fd, tmp_path = tempfile.mkstemp(prefix=".handoff_", dir=parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
+            fh.write(content)
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
 
 
 # ------------------------------------------------------------------------ main
@@ -315,25 +387,31 @@ def main() -> int:
     if not (STATUS_RE.search(doc) and TAGS_RE.search(doc) and UPDATED_RE.search(doc)):
         sys.exit("ไม่พบ marker AUTO ในไฟล์ — เพิ่ม marker ก่อน (จะได้ไม่เขียนทับทั้งเอกสาร)")
 
-    tags = tags_of("tfex-common")
-    latest_tag = tags[-1] if tags else ("", "", "")
+    try:
+        tags = tags_of("tfex-common")
+        if not tags:
+            raise RuntimeError("No tags returned for tfex-common")
+        latest_tag = tags[-1]
 
-    rows = []
-    for repo, role in REPOS:
-        run = latest_main_run(repo)
-        pin = pin_of(repo) if repo != "tfex-common" else ""
-        rows.append({
-            "repo": repo,
-            "role": role,
-            "pin": pin,
-            "pin_tag": resolve_pin_tag(pin, tags) if pin else "",
-            "latest_tag": latest_tag[0],
-            "latest_tag_sha": latest_tag[1],
-            "tests": None if args.no_tests else passed_count(repo, run.get("databaseId")),
-            "ci": ci_cell(run),
-            "prs": open_prs(repo),
-        })
-        print(f"  {repo:<26} pin={pin or '-':<8} tests={rows[-1]['tests']} ci={rows[-1]['ci']} prs={rows[-1]['prs']}")
+        rows = []
+        for repo, role in REPOS:
+            run = latest_main_run(repo)
+            pin = pin_of(repo) if repo != "tfex-common" else ""
+            rows.append({
+                "repo": repo,
+                "role": role,
+                "pin": pin,
+                "pin_tag": resolve_pin_tag(pin, tags) if pin else "",
+                "latest_tag": latest_tag[0],
+                "latest_tag_sha": latest_tag[1],
+                "tests": None if args.no_tests else passed_count(repo, run.get("databaseId")),
+                "ci": ci_cell(run),
+                "prs": open_prs(repo),
+            })
+            print(f"  {repo:<26} pin={pin or '-':<8} tests={rows[-1]['tests']} ci={rows[-1]['ci']} prs={rows[-1]['prs']}")
+    except RuntimeError as exc:
+        print(f"[ABORT] ดึงข้อมูลจาก GitHub ไม่สำเร็จ — ไม่เขียนทับ HANDOFF.md ({exc})")
+        return 1
 
     status_block = build_status_block(rows)
     tags_block = build_tags_block(tags)
@@ -358,8 +436,7 @@ def main() -> int:
         print("\n(--check: ไม่ได้เขียนไฟล์)")
         return 0
 
-    with open(path, "w", encoding="utf-8", newline="") as fh:
-        fh.write(new_doc.replace("\n", "\r\n") if crlf else new_doc)
+    _write_atomic(path, new_doc.replace("\n", "\r\n") if crlf else new_doc)
     print(f"อัปเดตแล้ว: {path} ({updated})")
     if args.push:
         return push_changes(path)

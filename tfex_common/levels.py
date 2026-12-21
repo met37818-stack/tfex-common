@@ -18,13 +18,13 @@ Rules encoded here:
 """
 from dataclasses import dataclass
 import math
-from typing import Iterable, List, Optional, Sequence, Tuple, Union
+from typing import List, Optional, Sequence, Tuple, Union
 
 from .report import rr
 
 
 def _price(value: Optional[float], digits: int = 0) -> str:
-    if value is None:
+    if value is None or isinstance(value, bool):
         return "<code>n/a</code>"
     try:
         fval = float(value)
@@ -45,9 +45,15 @@ class Level:
     digits: int = 0
 
     def render(self) -> str:
-        if self.oi is None:
+        if self.oi is None or isinstance(self.oi, bool):
             return _price(self.price, self.digits)
-        return f"{_price(self.price, self.digits)} (OI {self.oi:,})"
+        try:
+            oi_val = float(self.oi)
+        except (TypeError, ValueError):
+            return _price(self.price, self.digits)
+        if not math.isfinite(oi_val):
+            return _price(self.price, self.digits)
+        return f"{_price(self.price, self.digits)} (OI {int(oi_val):,})"
 
 
 @dataclass
@@ -93,11 +99,14 @@ class LevelBook:
 
     def nearest(self, price: float) -> Tuple[str, Level]:
         """Nearest tactical level to `price`, with its side."""
+        p = float(price)
+        if not math.isfinite(p):
+            raise ValueError(f"price must be finite, got {price!r}")
         candidates = [
             ("รับ 2", self.sup2), ("รับ 1", self.sup1),
             ("ต้าน 1", self.res1), ("ต้าน 2", self.res2),
         ]
-        label, level = min(candidates, key=lambda item: abs(item[1].price - price))
+        label, level = min(candidates, key=lambda item: abs(item[1].price - p))
         return label, level
 
 
@@ -106,6 +115,8 @@ Target = Union[float, Tuple[float, str]]
 
 def _target_parts(target: Target) -> Tuple[float, str]:
     if isinstance(target, (tuple, list)):
+        if not target:
+            raise ValueError("Empty target tuple/list")
         price, note = target[0], target[1] if len(target) > 1 else ""
         return float(price), str(note)
     return float(target), ""
@@ -125,8 +136,8 @@ def plan_leg(
     """
     One plan leg: entry zone, stop, every target with its risk-reward.
 
-    `side` is "long" or "short" and only decides which way the stop is stated; the
-    R:R itself is direction-agnostic.
+    `side` is "long" or "short" and defines valid stop/target orientation:
+    long requires stop < entry_ref < target; short requires stop > entry_ref > target.
     """
     if not isinstance(side, str):
         raise ValueError(f"Invalid side {side!r}: expected 'long' or 'short'")
@@ -145,7 +156,13 @@ def plan_leg(
     target_parts: List[str] = []
     for index, raw in enumerate(targets):
         price, note = _target_parts(raw)
-        ratio = rr(target=price, entry=entry_ref, stop=stop)
+        valid_dir = (
+            math.isfinite(stop)
+            and math.isfinite(entry_ref)
+            and math.isfinite(price)
+            and ((is_long and stop < entry_ref < price) or (not is_long and stop > entry_ref > price))
+        )
+        ratio = rr(target=price, entry=entry_ref, stop=stop) if valid_dir else "n/a"
         prefix = "เป้า " if index == 0 else ""
         piece = f"{prefix}{_price(price)} (R:R {ratio})"
         if note:
